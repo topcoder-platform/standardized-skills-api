@@ -11,12 +11,8 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
         const databaseUrl = configService.get<string>('database.url') ?? '';
         const schema = configService.get<string>('database.schema');
 
-        const resolvedUrl = schema
-            ? `${databaseUrl}${databaseUrl.includes('?') ? '&' : '?'}schema=${schema}`
-            : databaseUrl;
-
         super({
-            adapter: createPostgresAdapter(resolvedUrl),
+            adapter: createPostgresAdapter(databaseUrl, schema),
             transactionOptions: {
                 timeout: 10000
             }
