@@ -1,6 +1,6 @@
 import crypto, { BinaryToTextEncoding } from 'crypto';
 import { Prisma } from '@prisma/client';
-import { SkillEventTypes, envConfig } from '../config';
+import { SkillEventTopic, SkillEventTypes, envConfig } from '../config';
 
 /**
  * Event type names (and the engagement_assignment type, whose source type is 'engagement')
@@ -15,10 +15,11 @@ const WIN_SKILL_EVENT_TYPE_NAMES = new Set([
     SkillEventTypes.engagementAssignment, // engagement source type = win
 ]);
 import { ConflictError } from './errors';
+import { buildQualifiedTable } from './db-query.helpers';
 import { find, get, toNumber, uniqBy } from 'lodash';
 import { ensureChallengeExists } from './challenge-db-helper';
 import { ensureMemberExists } from './member-db-helper';
-import { ChallengeWinnerDto, UserSkillDto } from '../dto';
+import { ChallengeWinnerDto, SkillEventPayloadEngagementMemberAssigned, UserSkillDto } from '../dto';
 import { PrismaService } from '../prisma/prisma.service';
 
 type SkillEventTypeRecord = { id: string; name: string };
@@ -35,6 +36,10 @@ export const FINISHER_TYPE_KEY = 'finisher';
 export const hashData = (data: any, digest: BinaryToTextEncoding = 'base64', secret = envConfig.HASHING_SECRET) =>
     crypto.createHmac('sha1', secret).update(JSON.stringify(data)).digest(digest);
 
+function eventData(topic: string, payload: unknown) {
+    return { topic, payload: payload as Prisma.InputJsonValue, payloadHash: hashData(payload), createdAt: new Date() };
+}
+
 /**
  * Ensures event was not processed already based on the passed payload
  * If event was not processed already, create and return an event db entry
@@ -48,23 +53,37 @@ export async function createAndEnsureEventNotProcessedAlready(
     payload: any,
     client: PrismaSkillEventsClient,
 ) {
-    const payloadHash = hashData(payload);
-
     try {
-        return await client.event.create({
-            data: {
-                topic,
-                payload: payload as Prisma.InputJsonValue,
-                payloadHash,
-                createdAt: new Date(),
-            },
-        });
+        return await client.event.create({ data: eventData(topic, payload) });
     } catch (error) {
         if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
             throw new ConflictError('Event has already been processed!');
         }
         throw error;
     }
+}
+
+/**
+ * Older engagement handlers committed the event before awarding skills. Reuse
+ * its ID on replay if no awards committed. The upsert locks the event until the
+ * award transaction finishes, serializing concurrent deliveries of the payload.
+ */
+export async function getEngagementEventForAward(
+    payload: SkillEventPayloadEngagementMemberAssigned,
+    tx: Prisma.TransactionClient,
+) {
+    const data = eventData(SkillEventTopic.engagementMemberAssigned, payload);
+    const event = await tx.event.upsert({
+        where: { payloadHash: data.payloadHash },
+        create: data,
+        update: { payloadHash: data.payloadHash },
+        select: { id: true, topic: true },
+    });
+    const award = await tx.skillEvent.findFirst({ where: { eventId: event.id }, select: { id: true } });
+    if (event.topic !== data.topic || award) {
+        throw new ConflictError('Event has already been processed!');
+    }
+    return event;
 }
 
 /**
@@ -212,18 +231,19 @@ export async function createSkillEventsForUser(
     const winsIncr      = isWin ? 1 : 0;
     const newCounts     = JSON.stringify({ [eventTypeName]: 1 });
 
+    const summaryTable = Prisma.raw(buildQualifiedTable(envConfig.DB_SCHEMA || 'public', 'user_skill_win_summary'));
     for (const skill of payloadSkills) {
         await tx.$executeRaw`
-            INSERT INTO user_skill_win_summary (user_id, skill_id, wins, submitted, event_type_counts, updated_at)
+            INSERT INTO ${summaryTable} AS summary (user_id, skill_id, wins, submitted, event_type_counts, updated_at)
             VALUES (${userId}, ${skill.id}::uuid, ${winsIncr}, 1, ${newCounts}::jsonb, NOW())
             ON CONFLICT (user_id, skill_id) DO UPDATE
-            SET wins              = user_skill_win_summary.wins      + EXCLUDED.wins,
-                submitted         = user_skill_win_summary.submitted + 1,
+            SET wins              = summary.wins      + EXCLUDED.wins,
+                submitted         = summary.submitted + 1,
                 event_type_counts = jsonb_set(
-                                      user_skill_win_summary.event_type_counts,
+                                      summary.event_type_counts,
                                       ARRAY[${eventTypeName}],
                                       to_jsonb(
-                                        COALESCE((user_skill_win_summary.event_type_counts->>${eventTypeName})::integer, 0) + 1
+                                        COALESCE((summary.event_type_counts->>${eventTypeName})::integer, 0) + 1
                                       )
                                     ),
                 updated_at        = NOW()`;
