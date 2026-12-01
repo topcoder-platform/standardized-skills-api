@@ -3,7 +3,7 @@ import { afterEach, describe, it, mock } from 'node:test';
 import { Prisma } from '@prisma/client';
 
 import { AuthUser } from '../../common/interfaces/auth-user.interface';
-import { SkillEventTopic, SkillEventTypes, WorkType } from '../../config';
+import { envConfig, SkillEventTopic, SkillEventTypes, WorkType } from '../../config';
 import { SkillEventRequestBodyDto } from '../../dto';
 import { PrismaService } from '../../prisma/prisma.service';
 import * as challengeHelper from '../../utils/challenge-db-helper';
@@ -32,12 +32,13 @@ const request: SkillEventRequestBodyDto = {
  */
 function createFixture() {
     const state = {
-        events: [] as Array<{ id: string; payloadHash: string }>,
+        events: [] as Array<{ id: string; topic: string; payloadHash: string }>,
         skills: [] as Array<{ userId: number; skillId: string }>,
         skillEvents: [] as Array<{ eventId: string; userId: number; sourceTypeId: string }>,
         summaryWrites: 0,
     };
     const failures = { award: false };
+    const summaryTables: string[] = [];
 
     mock.method(eventHelper, 'ensurePayloadChallengeExists', async () => {});
     mock.method(eventHelper, 'ensurePayloadWinnersAreValidUsers', async () => {});
@@ -55,7 +56,7 @@ function createFixture() {
     function createClient(rows: typeof state) {
         return {
             event: {
-                create: async ({ data }: { data: { payloadHash: string } }) => {
+                create: async ({ data }: { data: { topic: string; payloadHash: string } }) => {
                     if (rows.events.some((event) => event.payloadHash === data.payloadHash)) {
                         throw new Prisma.PrismaClientKnownRequestError('Duplicate payload', {
                             code: 'P2002',
@@ -63,6 +64,13 @@ function createFixture() {
                         });
                     }
                     const event = { ...data, id: `event-${rows.events.length + 1}` };
+                    rows.events.push(event);
+                    return event;
+                },
+                upsert: async ({ create }: { create: { topic: string; payloadHash: string } }) => {
+                    const existing = rows.events.find((event) => event.payloadHash === create.payloadHash);
+                    if (existing) return existing;
+                    const event = { ...create, id: `event-${rows.events.length + 1}` };
                     rows.events.push(event);
                     return event;
                 },
@@ -78,6 +86,8 @@ function createFixture() {
                 createMany: async ({ data }: { data: typeof rows.skills }) => rows.skills.push(...data),
             },
             skillEvent: {
+                findFirst: async ({ where }: { where: { eventId: string } }) =>
+                    rows.skillEvents.find((award) => award.eventId === where.eventId),
                 createMany: async ({ data }: { data: typeof rows.skillEvents }) => {
                     if (failures.award) {
                         throw new Error('Temporary skill write failure');
@@ -85,7 +95,10 @@ function createFixture() {
                     rows.skillEvents.push(...data);
                 },
             },
-            $executeRaw: async () => { rows.summaryWrites += 1; },
+            $executeRaw: async (_query: TemplateStringsArray, table: Prisma.Sql) => {
+                summaryTables.push(table.sql);
+                rows.summaryWrites += 1;
+            },
         };
     }
 
@@ -98,7 +111,7 @@ function createFixture() {
         },
     };
 
-    return { state, failures, service: new SkillEventsService(client as unknown as PrismaService) };
+    return { state, failures, summaryTables, service: new SkillEventsService(client as unknown as PrismaService) };
 }
 
 describe('completed Marathon Match skill events', () => {
@@ -143,6 +156,18 @@ describe('completed Marathon Match skill events', () => {
         assert.deepEqual(state, committed);
     });
 
+    it('writes award summaries in the configured skills schema', async () => {
+        const { service, summaryTables } = createFixture();
+        const originalSchema = envConfig.DB_SCHEMA;
+        try {
+            envConfig.DB_SCHEMA = 'skills_test';
+            await service.processSkillEvent(currentUser, request);
+            assert.deepEqual(summaryTables, ['"skills_test"."user_skill_win_summary"']);
+        } finally {
+            envConfig.DB_SCHEMA = originalSchema;
+        }
+    });
+
     it('keeps ordinary challenge awards working with the challenge source type', async () => {
         const { service, state } = createFixture();
         mock.method(challengeHelper, 'checkIsMarathonMatch', async () => false);
@@ -151,5 +176,46 @@ describe('completed Marathon Match skill events', () => {
         assert.equal(state.events.length, 1);
         assert.equal(state.skills.length, 1);
         assert.equal(state.skillEvents[0].sourceTypeId, WorkType.challenge);
+    });
+});
+
+describe('engagement assignment skill events', () => {
+    afterEach(() => mock.restoreAll());
+
+    const assignment = {
+        topic: SkillEventTopic.engagementMemberAssigned,
+        payload: {
+            engagementId: 'engagement',
+            assignmentId: 'assignment',
+            memberId: 1001,
+            memberHandle: 'member',
+            skills: [{ id: 'skill-1' }],
+        },
+    };
+
+    it('rolls back a failed award and allows a retry', async () => {
+        const { service, state, failures } = createFixture();
+        failures.award = true;
+        await assert.rejects(service.processSkillEvent(currentUser, assignment), /Temporary skill write failure/);
+        assert.equal(state.events.length, 0);
+
+        failures.award = false;
+        await service.processSkillEvent(currentUser, assignment);
+        assert.equal(state.skillEvents.length, 1);
+        assert.equal(state.summaryWrites, 1);
+    });
+
+    it('finishes an existing unawarded event exactly once', async () => {
+        const { service, state } = createFixture();
+        state.events.push({
+            id: 'original',
+            topic: assignment.topic,
+            payloadHash: eventHelper.hashData(assignment.payload),
+        });
+        await service.processSkillEvent(currentUser, assignment);
+        await assert.rejects(service.processSkillEvent(currentUser, assignment), /Event has already been processed/);
+        assert.equal(state.events.length, 1);
+        assert.equal(state.skillEvents.length, 1);
+        assert.equal(state.skillEvents[0].eventId, 'original');
     });
 });
