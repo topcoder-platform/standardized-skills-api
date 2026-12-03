@@ -6,12 +6,16 @@ function prismaCliUrl(value: string | undefined) {
   if (!value || !URL.canParse(value)) return value;
   const url = new URL(value);
   const ca = url.searchParams.get('sslrootcert');
-  if (url.searchParams.get('sslmode') !== 'verify-full' || !ca) return value;
-
-  url.searchParams.set('sslmode', 'require');
-  url.searchParams.set('sslaccept', 'strict');
-  url.searchParams.set('sslcert', ca);
-  url.searchParams.delete('sslrootcert');
+  const schema = process.env.TC_SKILLS_DATABASE_SCHEMA;
+  if (schema) url.searchParams.set('schema', schema);
+  if (url.searchParams.get('sslmode') === 'verify-full' && ca) {
+    url.searchParams.set('sslmode', 'require');
+    url.searchParams.set('sslaccept', 'strict');
+    url.searchParams.set('sslcert', ca);
+    url.searchParams.delete('sslrootcert');
+  } else if (!schema) {
+    return value;
+  }
   return url.toString();
 }
 
