@@ -1,3 +1,4 @@
+import { createPostgresAdapter } from '../prisma-adapter';
 import { INestApplication, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaClient } from '@prisma/client';
@@ -10,16 +11,8 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
         const databaseUrl = configService.get<string>('database.url') ?? '';
         const schema = configService.get<string>('database.schema');
 
-        const resolvedUrl = schema
-            ? `${databaseUrl}${databaseUrl.includes('?') ? '&' : '?'}schema=${schema}`
-            : databaseUrl;
-
         super({
-            datasources: {
-                db: {
-                    url: resolvedUrl,
-                },
-            },
+            adapter: createPostgresAdapter(databaseUrl, schema),
             transactionOptions: {
                 timeout: 10000
             }
