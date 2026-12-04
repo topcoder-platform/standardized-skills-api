@@ -15,5 +15,8 @@
   "branch": "develop",
   "images": {
     "standardized-skills-api": "standardized-skills-api"
+  },
+  "imageUsers": {
+    "standardized-skills-api": "app"
   }
 }
