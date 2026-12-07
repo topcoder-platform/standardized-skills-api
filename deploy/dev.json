@@ -18,5 +18,10 @@
   },
   "imageUsers": {
     "standardized-skills-api": "app"
+  },
+  "devJwtParameters": {
+    "standardized-skills-api": [
+      "/config/common/global-appvar/JWT_ISSUER_POLICIES"
+    ]
   }
 }
