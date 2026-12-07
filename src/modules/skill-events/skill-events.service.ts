@@ -24,6 +24,7 @@ import {
     ensureMembersExist,
     ensurePayloadChallengeExists,
     ensurePayloadWinnersAreValidUsers,
+    getEngagementEventForAward,
 } from '../../utils/skill-events-helper';
 import { fetchAdditionalUserSkillDisplayMode } from '../../utils/user-skills-helper';
 import { fetchCopilotsForChallenge, fetchReviewersForChallenge } from '../../utils/resource-db-helper';
@@ -57,16 +58,15 @@ export class SkillEventsService {
             return this.processChallengeCompletedSkillEvent(payload as SkillEventPayloadChallengeUpdate);
         }
 
+        if (topic === SkillEventTopic.engagementMemberAssigned) {
+            return this.processEngagementMemberAssignedSkillEvent(payload as SkillEventPayloadEngagementMemberAssigned);
+        }
+
         const event = await createAndEnsureEventNotProcessedAlready(topic, payload, this.prisma);
 
         switch (topic) {
             case SkillEventTopic.tcaUpdate:
                 return this.processTCACompletedSkillEvent(event.id, payload as SkillEventPayloadTCAUpdate);
-            case SkillEventTopic.engagementMemberAssigned:
-                return this.processEngagementMemberAssignedSkillEvent(
-                    event.id,
-                    payload as SkillEventPayloadEngagementMemberAssigned,
-                );
             default:
                 this.logger.log(`Skill event with topic ${topic} not handled!`);
         }
@@ -185,13 +185,12 @@ export class SkillEventsService {
         this.logger.log('Successfully associated user skills via TCA completed skill event');
     }
 
-    private async processEngagementMemberAssignedSkillEvent(
-        eventId: string,
-        payload: SkillEventPayloadEngagementMemberAssigned,
-    ) {
+    private async processEngagementMemberAssignedSkillEvent(payload: SkillEventPayloadEngagementMemberAssigned) {
+        const topic = SkillEventTopic.engagementMemberAssigned;
         this.logger.log(`Handling engagement member assigned skill event using payload ${JSON.stringify(payload)}`);
 
         if (!Array.isArray(payload.skills) || payload.skills.length === 0) {
+            await createAndEnsureEventNotProcessedAlready(topic, payload, this.prisma);
             this.logger.log('Exiting engagement member assigned skill event because no skills were provided');
             return;
         }
@@ -204,6 +203,7 @@ export class SkillEventsService {
         const additionalSkillType = await fetchAdditionalUserSkillDisplayMode(this.prisma);
 
         await this.prisma.$transaction(async (tx) => {
+            const event = await getEngagementEventForAward(payload, tx);
             await tx.userSkill.createMany({
                 data: this.prepareUserSkillsUpdate(
                     payload.skills,
@@ -218,7 +218,7 @@ export class SkillEventsService {
             await createSkillEventsForUser(
                 { userId: payload.memberId },
                 payload.skills,
-                eventId,
+                event.id,
                 payload.assignmentId,
                 sourceType.id,
                 tx,

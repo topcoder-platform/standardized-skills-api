@@ -2,6 +2,7 @@ packages:
   - "."
 
 overrides:
+  cross-spawn@^7: 7.1.2
   '@humanfs/node': 0.16.8
   'baseline-browser-mapping': 2.11.0
   'browserslist': 4.28.8
@@ -21,7 +22,7 @@ overrides:
   'body-parser@^2': 2.4.0
   'glob@>=9': 14.0.2
   'minimatch@<9': file:tools/minimatch-compat
-  'minimatch@>=9': 11.0.1
+  'minimatch@>=9': 11.0.10
   zod: 4.6.7
   '@babel/core@^7': 7.29.6
   '@isaacs/brace-expansion': 5.0.1
@@ -29,7 +30,7 @@ overrides:
   'ajv@^8.0.0': 8.20.0
   defu: 6.1.7
   'diff@^4': 4.0.4
-  'effect@^3.0.0': 3.22.0
+  'effect@^3.0.0': 3.22.1
   deepmerge-ts: 8.0.0
   'file-type@>=13.0.0 <21.3.2': 21.3.2
   flatted: 3.4.2
@@ -51,3 +52,8 @@ allowBuilds:
   dtrace-provider: false
   prisma: true
   unrs-resolver: true
+
+minimumReleaseAgeExclude:
+  - '@nestjs/common@12.6.3'
+  - '@nestjs/core@12.6.3'
+  - '@nestjs/platform-express@12.6.3'
