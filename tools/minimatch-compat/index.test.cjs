@@ -20,11 +20,12 @@ test('legacy consumers retain the callable minimatch API', () => {
   assert.equal(typeof match.GLOBSTAR, 'symbol');
 });
 
-test('legacy glob still discovers source files with the patched matcher', () => {
-  const fromDev = createRequire(require.resolve('ts-node-dev/package.json'));
-  const fromRimraf = createRequire(fromDev.resolve('rimraf'));
-  const glob = fromRimraf('glob');
-  assert.ok(glob.sync('src/**/*.ts').includes('src/main.ts'));
+test('the development runner loads TypeScript with the Node watch preloader', () => {
+  const result = spawnSync(process.execPath, [
+    '--require', 'ts-node/register/transpile-only', '-e',
+    "if (typeof require.extensions['.ts'] !== 'function') process.exit(1)",
+  ], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test('amplifying glob patterns terminate within a bounded time', () => {
